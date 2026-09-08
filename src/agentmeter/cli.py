@@ -18,6 +18,7 @@ from . import (
     memsync,
     pricing,
     render,
+    report,
     usage,
 )
 from .render import Style, human_tokens, money
@@ -613,6 +614,37 @@ def cmd_cache(args) -> int:
     return EXIT_OK
 
 
+def cmd_report(args) -> int:
+    style = Style()
+    result = adapters.scan()
+    html = report.build(result, days=args.days, prices=pricing.load_prices())
+
+    out = os.path.abspath(os.path.expanduser(args.output))
+    parent = os.path.dirname(out)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write("<!doctype html>\n<meta charset=utf-8>\n")
+        fh.write('<meta name="viewport" content="width=device-width,initial-scale=1">\n')
+        fh.write(html)
+
+    print(render.heading("Report written", style))
+    print("  {}".format(style.bold(out)))
+    print(style.dim("  A single self-contained file. No server, no network."))
+
+    if args.open:
+        import subprocess
+
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        try:
+            subprocess.run([opener, out], check=False, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            print(style.yellow("  could not open a browser automatically"))
+    else:
+        print(style.dim("  Open it with:  open {}".format(out)))
+    return EXIT_OK
+
+
 def cmd_keyguard(args) -> int:
     style = Style()
     items = keyguard.run(args.path)
@@ -809,7 +841,35 @@ def cmd_doctor(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentmeter",
-        description="See what your AI coding tools actually cost and catch what they get wrong.",
+        description=(
+            "See what your AI coding tools actually cost, why you hit limits, "
+            "and what they got wrong. Reads local log files only -- nothing is "
+            "uploaded anywhere."
+        ),
+        epilog=(
+            "getting started:\n"
+            "  agentmeter tools              what it can read on this machine\n"
+            "  agentmeter doctor             everything at once (start here)\n"
+            "  agentmeter report --open      a visual report in your browser\n"
+            "\n"
+            "money:\n"
+            "  agentmeter usage --by project     where the tokens went\n"
+            "  agentmeter cache                  what caching saved or wasted\n"
+            "  agentmeter value                  your usage vs plan prices\n"
+            "\n"
+            "limits:\n"
+            "  agentmeter limits             when you were rate limited\n"
+            "  agentmeter burn               usage per 5-hour block\n"
+            "\n"
+            "checks:\n"
+            "  agentmeter keyguard           API keys that bypass your plan\n"
+            "  agentmeter lint --changed     imports that do not resolve\n"
+            "  agentmeter memsync            drifted CLAUDE.md / AGENTS.md\n"
+            "\n"
+            "exit codes: 0 clean, 1 high-severity finding, 2 usage error.\n"
+            "every command accepts --json.\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command")
@@ -854,6 +914,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tool")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_cache)
+
+    p = sub.add_parser("report", help="write a visual HTML report you can open")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument(
+        "-o",
+        "--output",
+        default="~/agentmeter-report.html",
+        help="where to write the file (default: ~/agentmeter-report.html)",
+    )
+    p.add_argument(
+        "--open", action="store_true", help="open it in your browser afterwards"
+    )
+    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("value", help="compare API-equivalent spend against plan prices")
     p.add_argument("--days", type=int, default=30)

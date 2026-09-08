@@ -13,17 +13,24 @@ nothing anywhere. Zero dependencies.
 
 ```bash
 cd /Users/aravindh/agentmeter
-python3 -m pip install -e .
+bash install.sh
 ```
+
+That creates a private virtualenv for the tool and links it onto your PATH, so
+`agentmeter` works from any directory. It does not touch your system Python and
+does not edit your shell profile.
 
 Verify:
 
 ```bash
 agentmeter --version
+agentmeter --help      # lists every command with examples
 ```
 
-If `agentmeter` isn't on your PATH, every command below also works as
-`python3 -m agentmeter ...` from the project directory with `PYTHONPATH=src`.
+> Homebrew Python refuses `pip install --user` (PEP 668), which is why the
+> installer uses a dedicated virtualenv — the same approach `pipx` takes.
+
+To uninstall: `rm $(command -v agentmeter)` and delete this folder.
 
 ---
 
@@ -251,7 +258,28 @@ don't exist yet.
 
 ---
 
-## Step 7 — all of it at once
+## Step 7 — the visual version
+
+The tool is a command-line program, but it can write a report you open in a
+browser:
+
+```bash
+agentmeter report --open
+```
+
+One self-contained `.html` file (~14 KB) with the totals, a burn chart, cache
+efficiency, and your rate limits. No server, no network, no JavaScript — it
+works offline, and it follows your system light/dark theme.
+
+```bash
+agentmeter report --days 90 -o ~/Desktop/september.html
+```
+
+Your usage data stays inside the file. Nothing is uploaded.
+
+---
+
+## Step 8 — all of it at once
 
 ```bash
 agentmeter doctor
@@ -349,7 +377,7 @@ python3 -m venv .venv && .venv/bin/pip install pytest
 PYTHONPATH=src .venv/bin/python -m pytest tests/ -q
 ```
 
-99 tests. The ones in `test_adapters.py` and `test_analyse.py` are the ones that
+109 tests. The ones in `test_adapters.py` and `test_analyse.py` are the ones that
 matter — they pin the accounting behaviour against wrong answers that look
 right.
 
