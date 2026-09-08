@@ -67,16 +67,38 @@ def test_report_renders_with_no_data_at_all():
 
 
 def test_report_has_no_external_resources():
-    """Self-contained: no CDN, no fonts, no scripts, nothing to phone home."""
+    """Self-contained: no CDN, no fonts, nothing that can phone home.
+
+    Inline script is allowed -- it drives the count-up and decode effects and
+    ships in the same file. What must never appear is a URL or a src/href that
+    reaches off the machine.
+    """
     html = report.build(_scan([_record()]))
     assert "http://" not in html
     assert "https://" not in html
-    assert "<script" not in html.lower()
+    assert "src=" not in html
+    assert "@import" not in html
+
+
+def test_inline_script_has_no_external_source():
+    html = report.build(_scan([_record()]))
+    for chunk in html.split("<script")[1:]:
+        head = chunk.split(">", 1)[0]
+        assert "src" not in head
+
+
+def test_motion_is_disabled_for_reduced_motion():
+    """Animation must be an enhancement, never a requirement to read the page."""
+    html = report.build(_scan([_record()]))
+    assert "prefers-reduced-motion: reduce" in html
+    assert "prefers-reduced-motion" in report._JS or "reduce" in report._JS
 
 
 def test_report_supports_both_themes():
+    """Dark-first design, with every token redefined for light."""
     html = report.build(_scan([_record()]))
-    assert "prefers-color-scheme: dark" in html
+    assert "prefers-color-scheme: light" in html
+    assert "color-scheme: dark light" in html
 
 
 def test_project_names_are_escaped(tmp_path):
@@ -99,12 +121,32 @@ def test_rate_limits_section_appears_when_events_exist():
         LimitEvent(tool="claude-code", ts=now, kind="rate_limit", status=429, session_id="s1")
     ]
     html = report.build(_scan(records, events))
-    assert "Rate limits" in html
+    assert "Refusals" in html
+    assert "act-no" in html
 
 
-def test_no_rate_limit_section_without_events():
+def test_no_refusals_section_without_events():
     html = report.build(_scan([_record()]))
-    assert "<h2>Rate limits</h2>" not in html
+    assert "Refusals</h2>" not in html
+
+
+def test_burn_ribbon_marks_blocks_containing_a_refusal():
+    now = _dt.datetime.now(_dt.timezone.utc)
+    records = [_record(ts=now - _dt.timedelta(minutes=30))]
+    events = [
+        LimitEvent(tool="claude-code", ts=now, kind="rate_limit", status=429, session_id="s1")
+    ]
+    html = report.build(_scan(records, events))
+    assert 'class="hit"' in html
+
+
+def test_segment_meter_renders_28_cells():
+    assert report._segments(0.5).count("<i") == 28
+
+
+def test_segment_meter_handles_no_data():
+    assert report._segments(None).count("<i") == 28
+    assert "on" not in report._segments(None)
 
 
 def test_unpriced_records_are_labelled_not_counted_as_free():
