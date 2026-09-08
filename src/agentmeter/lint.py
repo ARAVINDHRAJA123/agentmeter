@@ -42,12 +42,19 @@ NODE_BUILTINS = {
 # Provided by a host runtime rather than npm, so they are never in package.json.
 JS_HOST_PROVIDED = {"vscode", "electron", "bun", "deno", "chrome", "figma"}
 
+# The leading lookbehind is zero-width on purpose: consuming the preceding
+# separator would put match.start() on the previous line and report every
+# import one line too high.
 _JS_IMPORT_RE = re.compile(
-    r"""(?:^|[\s;{(])(?:import|export)\s+(?:[\w*${},\s]+\s+from\s+)?['"](?P<mod>[^'"]+)['"]"""
-    r"""|require\(\s*['"](?P<req>[^'"]+)['"]\s*\)"""
-    r"""|import\(\s*['"](?P<dyn>[^'"]+)['"]\s*\)""",
+    r"""(?<![\w$.])(?:import|export)\s+(?:[\w*${},\s]+\s+from\s+)?['"](?P<mod>[^'"]+)['"]"""
+    r"""|(?<![\w$.])require\(\s*['"](?P<req>[^'"]+)['"]\s*\)"""
+    r"""|(?<![\w$.])import\(\s*['"](?P<dyn>[^'"]+)['"]\s*\)""",
     re.MULTILINE,
 )
+
+
+class LintScopeError(RuntimeError):
+    """Raised when the requested scope could not be determined."""
 
 
 # --------------------------------------------------------------------------
@@ -370,14 +377,73 @@ def _python_imports(source: str, path: str) -> List:
     return found
 
 
+def _js_code_positions(source: str) -> bytearray:
+    """1 for each character that is real code, 0 inside a comment or string.
+
+    The specifier of a genuine import is itself a string, so this is applied to
+    the *keyword* position rather than the specifier: `import`/`require` in live
+    code is code, while the same word inside a comment or a quoted string is
+    not. That distinguishes a real import from a commented-out one and from a
+    string that merely contains import-shaped text.
+    """
+    mask = bytearray(b"\x01") * len(source)
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                mask[i] = 0
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
+                mask[i] = 0
+                i += 1
+            for _ in range(min(2, n - i)):
+                mask[i] = 0
+                i += 1
+            continue
+        if ch in "\"'`":
+            quote = ch
+            mask[i] = 0
+            i += 1
+            while i < n:
+                if source[i] == "\\":
+                    mask[i] = 0
+                    if i + 1 < n:
+                        mask[i + 1] = 0
+                    i += 2
+                    continue
+                if source[i] == quote:
+                    mask[i] = 0
+                    i += 1
+                    break
+                # An unterminated single/double quoted string cannot span lines.
+                if source[i] == "\n" and quote != "`":
+                    break
+                mask[i] = 0
+                i += 1
+            continue
+        i += 1
+    return mask
+
+
 def _js_imports(source: str) -> List:
     """[(specifier, lineno)] for static and dynamic module specifiers."""
+    mask = _js_code_positions(source)
     found = []
     for match in _JS_IMPORT_RE.finditer(source):
         spec = match.group("mod") or match.group("req") or match.group("dyn")
         if not spec:
             continue
-        lineno = source.count("\n", 0, match.start()) + 1
+        start = match.start()
+        # The keyword must be live code, not text inside a comment or string.
+        if start < len(mask) and not mask[start]:
+            continue
+        lineno = source.count("\n", 0, start) + 1
         found.append((spec, lineno))
     return found
 
@@ -449,7 +515,17 @@ def run(
     project = os.path.abspath(project)
     findings: List[Finding] = []
 
-    subset = changed_files(project) if only_changed else None
+    subset = None
+    if only_changed:
+        subset = changed_files(project)
+        if subset is None:
+            # Falling back to a full scan here would gate CI on the whole
+            # repository while the output claims it only looked at the diff.
+            raise LintScopeError(
+                "cannot determine changed files: {} is not a git repository, or "
+                "git is unavailable. Re-run without --changed to scan "
+                "everything.".format(project)
+            )
     ignored = _configured_ignores(project) | {n.strip() for n in (ignore or [])}
 
     stdlib = _stdlib_names()

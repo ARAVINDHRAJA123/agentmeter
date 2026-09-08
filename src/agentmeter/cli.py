@@ -308,7 +308,11 @@ def cmd_keyguard(args) -> int:
 def cmd_lint(args) -> int:
     style = Style()
     ignore = [n for n in (args.ignore or "").split(",") if n.strip()]
-    items = lint.run(args.path, only_changed=args.changed, ignore=ignore)
+    try:
+        items = lint.run(args.path, only_changed=args.changed, ignore=ignore)
+    except lint.LintScopeError as exc:
+        print(style.red(str(exc)), file=sys.stderr)
+        return EXIT_ERROR
     if args.json:
         print(json.dumps([vars(f) for f in items], indent=2))
     else:
@@ -413,7 +417,11 @@ def cmd_doctor(args) -> int:
     print(render.findings(mem_findings, style, indent="  "))
 
     print(render.heading("Dependency check", style))
-    lint_findings = lint.run(project, only_changed=args.changed)
+    try:
+        lint_findings = lint.run(project, only_changed=args.changed)
+    except lint.LintScopeError as exc:
+        print(style.yellow("  skipped: {}".format(exc)))
+        lint_findings = []
     all_findings.extend(lint_findings)
     print(render.findings(lint_findings[:20], style, indent="  "))
     if len(lint_findings) > 20:

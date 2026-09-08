@@ -292,6 +292,80 @@ def test_tsconfig_with_comments_is_parsed(tmp_path):
     assert lint.run(project) == []
 
 
+def test_commented_out_js_imports_are_not_flagged(tmp_path):
+    """Commented-out imports are everywhere; each one was a false positive."""
+    project = _project(
+        tmp_path,
+        {
+            "package.json": '{"dependencies": {}}',
+            "a.js": (
+                '// import x from "commented-out-pkg";\n'
+                '/* import y from "block-commented-pkg"; */\n'
+                "const s = 'require(\"string-literal-pkg\")';\n"
+            ),
+        },
+    )
+    assert lint.run(project) == []
+
+
+def test_js_import_line_numbers_are_exact(tmp_path):
+    """A finding that points at the wrong line sends the reader to wrong code."""
+    project = _project(
+        tmp_path,
+        {
+            "package.json": '{"dependencies": {}}',
+            "a.js": (
+                "const a = 1;\n"
+                "const b = 2;\n"
+                "const c = 3;\n"
+                'import real from "actually-used-pkg";\n'
+            ),
+        },
+    )
+    findings = lint.run(project)
+    assert len(findings) == 1
+    assert findings[0].location == "a.js:4"
+
+
+def test_first_line_import_line_number(tmp_path):
+    project = _project(
+        tmp_path,
+        {"package.json": "{}", "a.js": 'import x from "missing-pkg";\n'},
+    )
+    assert lint.run(project)[0].location == "a.js:1"
+
+
+def test_multiline_js_still_finds_real_imports(tmp_path):
+    project = _project(
+        tmp_path,
+        {
+            "package.json": "{}",
+            "a.ts": (
+                "// leading comment\n"
+                'import {a} from "pkg-one";\n'
+                'const m = require("pkg-two");\n'
+                'const d = await import("pkg-three");\n'
+            ),
+        },
+    )
+    found = {(f.title.split(": ")[1], f.location) for f in lint.run(project)}
+    assert found == {
+        ("pkg-one", "a.ts:2"),
+        ("pkg-two", "a.ts:3"),
+        ("pkg-three", "a.ts:4"),
+    }
+
+
+def test_changed_scope_fails_loudly_outside_git(tmp_path):
+    """Silently scanning everything would gate CI on untouched files."""
+    project = _project(tmp_path, {"a.py": "import fake_pkg_zzz\n"})
+    try:
+        lint.run(project, only_changed=True)
+    except lint.LintScopeError:
+        return
+    raise AssertionError("expected LintScopeError outside a git repository")
+
+
 def test_vendor_directories_are_skipped(tmp_path):
     project = _project(
         tmp_path,
