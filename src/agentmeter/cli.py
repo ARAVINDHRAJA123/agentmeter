@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
+import csv
 import json
 import os
 import sys
 from typing import List
 
-from . import __version__, adapters, keyguard, lint, memsync, pricing, render, usage
+from . import (
+    __version__,
+    adapters,
+    analyse,
+    keyguard,
+    lint,
+    memsync,
+    pricing,
+    render,
+    usage,
+)
 from .render import Style, human_tokens, money
 
 EXIT_OK = 0
@@ -55,6 +65,10 @@ def cmd_tools(args) -> int:
     return EXIT_OK
 
 
+def _window_label(days) -> str:
+    return "last {} days".format(days) if days else "all time"
+
+
 def _scan(args):
     only = [t.strip() for t in args.tool.split(",")] if getattr(args, "tool", None) else None
     result = adapters.scan(only)
@@ -68,6 +82,37 @@ def cmd_usage(args) -> int:
     prices = pricing.load_prices()
     buckets = usage.aggregate(records, args.by, prices)
     grand = usage.totals(records, prices)
+    if getattr(args, "top", None):
+        buckets = buckets[: args.top]
+
+    if getattr(args, "csv", False):
+        writer = csv.writer(sys.stdout)
+        writer.writerow(
+            [
+                args.by,
+                "sessions",
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "api_equivalent_usd",
+                "unpriced_records",
+            ]
+        )
+        for b in buckets:
+            writer.writerow(
+                [
+                    b.key,
+                    b.session_count,
+                    b.input_tokens,
+                    b.output_tokens,
+                    b.cache_read_tokens,
+                    b.cache_write_tokens,
+                    "{:.4f}".format(b.cost),
+                    b.unpriced_records,
+                ]
+            )
+        return EXIT_OK
 
     if args.json:
         print(
@@ -105,8 +150,11 @@ def cmd_usage(args) -> int:
         )
         return EXIT_OK
 
-    window = "last {} days".format(args.days) if args.days else "all time"
-    print(render.heading("Usage by {} ({})".format(args.by, window), style))
+    print(
+        render.heading(
+            "Usage by {} ({})".format(args.by, _window_label(args.days)), style
+        )
+    )
 
     rows = []
     for b in buckets:
@@ -287,9 +335,287 @@ def cmd_value(args) -> int:
     return EXIT_OK
 
 
+def cmd_limits(args) -> int:
+    style = Style()
+    result = _scan(args)
+    records = usage.within_days(result.records, args.days)
+    events = [e for e in usage.within_days(result.events, args.days)]
+    prices = pricing.load_prices()
+    reports = analyse.limit_reports(records, events, prices=prices)
+    other = [e for e in events if e.kind != "rate_limit"]
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "window_days": args.days,
+                    "rate_limits": [
+                        {
+                            "at": r.event.ts.astimezone().isoformat(),
+                            "project": r.event.project,
+                            "session": r.event.session_id,
+                            "tokens_in_prior_5h": r.tokens_before,
+                            "api_equivalent_usd_in_prior_5h": round(r.cost_before, 4),
+                            "sessions_in_prior_5h": r.sessions_before,
+                        }
+                        for r in reports
+                    ],
+                    "other_failures": [
+                        {
+                            "at": e.ts.astimezone().isoformat(),
+                            "kind": e.kind,
+                            "detail": e.detail,
+                        }
+                        for e in other
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return EXIT_OK
+
+    window = "last {} days".format(args.days) if args.days else "all time"
+    print(render.heading("Rate limits hit ({})".format(window), style))
+
+    if not reports:
+        print(style.green("  no rate limits recorded in this window"))
+    else:
+        print(
+            style.dim(
+                "  Usage in the {} hours before each refusal.\n".format(
+                    analyse.WINDOW_HOURS
+                )
+            )
+        )
+        rows = []
+        for report in reports:
+            rows.append(
+                [
+                    report.event.ts.astimezone().strftime("%Y-%m-%d %H:%M"),
+                    human_tokens(report.tokens_before),
+                    money(report.cost_before),
+                    str(report.sessions_before),
+                    os.path.basename(report.event.project or "") or "-",
+                ]
+            )
+        print(
+            render.table(
+                ["WHEN", "TOKENS BEFORE", "WORTH", "SESSIONS", "PROJECT"],
+                rows,
+                style,
+                align="lrrrl",
+            )
+        )
+        print()
+        print(
+            "  {} rate limit(s). Median burn before a refusal: {}".format(
+                style.bold(str(len(reports))),
+                style.bold(
+                    human_tokens(
+                        sorted(r.tokens_before for r in reports)[len(reports) // 2]
+                    )
+                ),
+            )
+        )
+        print(
+            style.dim(
+                "  Your plan ceiling is not recorded anywhere on disk, so this is "
+                "your own burn next to the moments you were refused -- not a "
+                "percentage of a limit."
+            )
+        )
+
+    if other:
+        kinds = {}
+        for event in other:
+            kinds[event.kind] = kinds.get(event.kind, 0) + 1
+        print()
+        print(
+            style.dim(
+                "  Other recorded failures: "
+                + ", ".join("{} x {}".format(n, k) for k, n in sorted(kinds.items()))
+            )
+        )
+    return EXIT_OK
+
+
+def cmd_burn(args) -> int:
+    style = Style()
+    result = _scan(args)
+    records = usage.within_days(result.records, args.days)
+    prices = pricing.load_prices()
+    windows = analyse.burn_windows(records, result.events, args.hours, prices)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "window_hours": args.hours,
+                    "blocks": [
+                        {
+                            "start": w.start.isoformat(),
+                            "end": w.end.isoformat(),
+                            "tokens": w.tokens,
+                            "api_equivalent_usd": round(w.cost, 4),
+                            "sessions": w.session_count,
+                            "rate_limits": w.limit_events,
+                        }
+                        for w in windows
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return EXIT_OK
+
+    print(
+        render.heading(
+            "Burn per {}-hour block ({})".format(
+                args.hours, _window_label(args.days)
+            ),
+            style,
+        )
+    )
+    if not windows:
+        print(style.dim("  no usage in this window"))
+        return EXIT_OK
+
+    peak = max(w.tokens for w in windows)
+    shown = windows[-args.limit :] if args.limit else windows
+    rows = []
+    for window in shown:
+        bar_width = int(round((window.tokens / peak) * 24)) if peak else 0
+        bar = "#" * bar_width
+        if window.limit_events:
+            bar = style.red(bar or "#")
+        elif window.tokens == peak:
+            bar = style.yellow(bar)
+        rows.append(
+            [
+                window.start.strftime("%a %d %b %H:%M"),
+                human_tokens(window.tokens),
+                money(window.cost),
+                str(window.session_count),
+                style.red(str(window.limit_events)) if window.limit_events else "-",
+                bar,
+            ]
+        )
+    print(
+        render.table(
+            ["BLOCK START", "TOKENS", "WORTH", "SESS", "429", ""],
+            rows,
+            style,
+            align="lrrrrl",
+        )
+    )
+    print()
+    print(
+        style.dim(
+            "  Claude Code scopes usage limits to rolling {}-hour blocks, so this is "
+            "the shape that matters when you run out.".format(analyse.WINDOW_HOURS)
+        )
+    )
+    if any(w.limit_events for w in windows):
+        print(
+            style.dim(
+                "  Blocks marked in red contain a recorded rate limit."
+            )
+        )
+    return EXIT_OK
+
+
+def cmd_cache(args) -> int:
+    style = Style()
+    result = _scan(args)
+    records = usage.within_days(result.records, args.days)
+    prices = pricing.load_prices()
+    stats = analyse.cache_stats(records, args.by, prices)
+
+    if args.json:
+        print(
+            json.dumps(
+                [
+                    {
+                        "key": s.key,
+                        "cache_read": s.cache_read,
+                        "cache_write": s.cache_write,
+                        "fresh_input": s.fresh_input,
+                        "hit_rate": round(s.hit_rate, 4) if s.hit_rate else None,
+                        "api_equivalent_usd": round(s.cost, 4),
+                        "usd_without_cache": round(s.cost_without_cache, 4),
+                        "usd_saved_by_cache": round(s.saved, 4),
+                    }
+                    for s in stats
+                ],
+                indent=2,
+            )
+        )
+        return EXIT_OK
+
+    print(render.heading("Cache efficiency ({})".format(_window_label(args.days)), style))
+    if not stats:
+        print(style.dim("  no priced usage in this window"))
+        return EXIT_OK
+
+    rows = []
+    for s in stats:
+        hit = s.hit_rate
+        if hit is None:
+            hit_text = "-"
+        else:
+            colour = style.green if hit >= 0.8 else (style.yellow if hit >= 0.5 else style.red)
+            hit_text = colour("{:.0%}".format(hit))
+        rows.append(
+            [
+                s.key,
+                hit_text,
+                human_tokens(s.cache_read),
+                human_tokens(s.cache_write),
+                human_tokens(s.fresh_input),
+                # Negative means cache writes were never read back -- you paid a
+                # 25% premium to build a cache nothing used.
+                style.green(money(s.saved))
+                if s.saved >= 0
+                else style.red(money(s.saved)),
+            ]
+        )
+    print(
+        render.table(
+            ["KEY", "HIT RATE", "FROM CACHE", "CACHE WRITES", "FRESH IN", "SAVED"],
+            rows,
+            style,
+            align="lrrrrr",
+        )
+    )
+    total_saved = sum(s.saved for s in stats)
+    print()
+    print(
+        "  Caching saved {} against paying full input rate for the same tokens.".format(
+            style.bold(money(total_saved))
+        )
+    )
+    print(
+        style.dim(
+            "  A low hit rate means the prompt prefix keeps changing, so every turn "
+            "re-pays full price for context it already sent."
+        )
+    )
+    wasted = [s for s in stats if s.saved < 0]
+    if wasted:
+        print(
+            style.yellow(
+                "  Negative saving on {}: cache writes cost 25% more than plain "
+                "input and were never read back.".format(
+                    ", ".join(s.key for s in wasted)
+                )
+            )
+        )
+    return EXIT_OK
+
+
 def cmd_keyguard(args) -> int:
     style = Style()
-    items = keyguard.run()
+    items = keyguard.run(args.path)
     if args.json:
         print(json.dumps([vars(f) for f in items], indent=2))
         return EXIT_FINDINGS if items else EXIT_OK
@@ -396,7 +722,8 @@ def cmd_doctor(args) -> int:
 
     result = adapters.scan()
     records = usage.within_days(result.records, 30)
-    grand = usage.totals(records)
+    prices = pricing.load_prices()
+    grand = usage.totals(records, prices)
     print()
     print(
         "  Last 30 days: {} sessions, {} tokens, {} at API rates".format(
@@ -406,8 +733,42 @@ def cmd_doctor(args) -> int:
         )
     )
 
+    events = usage.within_days(result.events, 30)
+    reports = analyse.limit_reports(records, events, prices=prices)
+    if reports:
+        median = sorted(r.tokens_before for r in reports)[len(reports) // 2]
+        print(
+            "  Rate limited {} time(s); typically after {} tokens in {} hours. "
+            "See `agentmeter limits`.".format(
+                style.red(str(len(reports))),
+                style.bold(human_tokens(median)),
+                analyse.WINDOW_HOURS,
+            )
+        )
+
+    stats = analyse.cache_stats(records, prices=prices)
+    if stats:
+        saved = sum(s.cost_without_cache - s.cost for s in stats)
+        worst = min(
+            (s for s in stats if s.hit_rate is not None),
+            key=lambda s: s.hit_rate,
+            default=None,
+        )
+        print(
+            "  Caching saved {}{}".format(
+                style.bold(money(saved)),
+                (
+                    "; lowest hit rate is {} on {}".format(
+                        "{:.0%}".format(worst.hit_rate), worst.key
+                    )
+                    if worst is not None and worst.hit_rate < 0.8
+                    else ""
+                ),
+            )
+        )
+
     print(render.heading("Stray API keys", style))
-    key_findings = keyguard.run()
+    key_findings = keyguard.run(project)
     all_findings.extend(key_findings)
     print(render.findings(key_findings, style, indent="  "))
 
@@ -462,12 +823,37 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--by",
         default="tool",
-        choices=["tool", "model", "project", "day", "month"],
+        choices=["tool", "model", "project", "session", "hour", "day", "month"],
         help="grouping dimension",
     )
     p.add_argument("--tool", help="restrict to a comma-separated list of tools")
+    p.add_argument("--top", type=int, help="show only the N costliest rows")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--csv", action="store_true", help="emit CSV for a spreadsheet")
     p.set_defaults(func=cmd_usage)
+
+    p = sub.add_parser("limits", help="when you hit rate limits, and the burn before")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--tool")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_limits)
+
+    p = sub.add_parser("burn", help="usage per rolling block, the shape of a limit")
+    p.add_argument("--days", type=int, default=7)
+    p.add_argument(
+        "--hours", type=int, default=analyse.WINDOW_HOURS, help="block size in hours"
+    )
+    p.add_argument("--limit", type=int, default=24, help="show the last N blocks")
+    p.add_argument("--tool")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_burn)
+
+    p = sub.add_parser("cache", help="cache hit rate and what caching saved")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--by", default="tool", choices=["tool", "model"])
+    p.add_argument("--tool")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_cache)
 
     p = sub.add_parser("value", help="compare API-equivalent spend against plan prices")
     p.add_argument("--days", type=int, default=30)
@@ -476,6 +862,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_value)
 
     p = sub.add_parser("keyguard", help="find API keys that bypass your subscription")
+    p.add_argument(
+        "path", nargs="?", default=".", help="project to scan for .env files"
+    )
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_keyguard)
 

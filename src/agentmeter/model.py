@@ -41,6 +41,24 @@ class UsageRecord:
         )
 
 
+@dataclass(frozen=True)
+class LimitEvent:
+    """A moment a tool was refused by the provider, as recorded in its logs.
+
+    Rate limits are the loudest complaint about subscription coding tools and
+    the hardest to reason about, because the ceiling is invisible. These are
+    recorded refusals -- evidence, not estimates.
+    """
+
+    tool: str
+    ts: _dt.datetime
+    kind: str  # "rate_limit" | "overloaded" | "connection" | "other"
+    status: Optional[int] = None
+    session_id: str = ""
+    project: Optional[str] = None
+    detail: str = ""
+
+
 @dataclass
 class ToolStatus:
     """What we found on disk for one tool."""
@@ -70,3 +88,4 @@ class ScanResult:
     records: list = field(default_factory=list)
     statuses: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+    events: list = field(default_factory=list)

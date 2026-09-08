@@ -33,5 +33,10 @@ def scan(only: Optional[List[str]] = None) -> ScanResult:
         status.records = len(records)
         result.statuses.append(status)
         result.records.extend(records)
+        # Not every adapter can report refusals; those that can, do.
+        collect_events = getattr(mod, "collect_events", None)
+        if collect_events is not None:
+            result.events.extend(collect_events(result.errors))
     result.records.sort(key=lambda r: r.ts)
+    result.events.sort(key=lambda e: e.ts)
     return result

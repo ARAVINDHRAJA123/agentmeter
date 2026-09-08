@@ -174,5 +174,104 @@ def check_conflicts() -> List[Finding]:
     return findings
 
 
-def run() -> List[Finding]:
-    return check_environment() + check_shell_files() + check_conflicts()
+def check_env_files(project: Optional[str] = None, max_depth: int = 3) -> List[Finding]:
+    """Provider keys in .env files inside a project.
+
+    Two separate risks: the tool may pick the key up and bill at API rates, and
+    a .env that is not ignored by git is a key one commit away from a public
+    repository. The second is why this reports whether git ignores the file.
+    """
+    import subprocess
+
+    if not project:
+        return []
+    project = os.path.abspath(project)
+    findings: List[Finding] = []
+    skip = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
+
+    candidates = []
+    base_depth = project.rstrip(os.sep).count(os.sep)
+    for dirpath, dirnames, filenames in os.walk(project):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        if dirpath.count(os.sep) - base_depth >= max_depth:
+            dirnames[:] = []
+        for name in filenames:
+            if name == ".env" or name.startswith(".env."):
+                if name.endswith((".example", ".sample", ".template")):
+                    continue
+                candidates.append(os.path.join(dirpath, name))
+
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+        except OSError:
+            continue
+
+        for number, line in enumerate(lines, 1):
+            if line.lstrip().startswith("#"):
+                continue
+            match = _ASSIGN_RE.match(line.rstrip("\n"))
+            if not match:
+                continue
+            name = match.group("name")
+            if name not in WATCHED:
+                continue
+            value = (match.group("value") or "").split("#", 1)[0].strip()
+            if _is_placeholder(value):
+                continue
+
+            tracked = _git_would_track(project, path)
+            severity = "high" if tracked else "medium"
+            extra = (
+                " This file is NOT ignored by git, so the key is one commit from "
+                "being published."
+                if tracked
+                else " (git ignores this file)"
+            )
+            tool, vendor = WATCHED[name]
+            findings.append(
+                Finding(
+                    check="keyguard",
+                    severity=severity,
+                    title="{} in {}".format(name, os.path.basename(path)),
+                    detail=(
+                        "{} key {} is stored in a .env file.{}".format(
+                            vendor, fingerprint(value), extra
+                        )
+                    ),
+                    location="{}:{}".format(os.path.relpath(path, project), number),
+                    fix=(
+                        "add this file to .gitignore, and load the key from a secret "
+                        "manager instead"
+                        if tracked
+                        else "confirm the tool should bill to the API, not a plan"
+                    ),
+                )
+            )
+    return findings
+
+
+def _git_would_track(project: str, path: str) -> bool:
+    """True when git does NOT ignore the file (so committing it is possible)."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "-C", project, "check-ignore", "-q", path],
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False  # no git: cannot claim it is committable
+    # exit 0 = ignored, 1 = not ignored, 128 = not a repo
+    return proc.returncode == 1
+
+
+def run(project: Optional[str] = None) -> List[Finding]:
+    return (
+        check_environment()
+        + check_shell_files()
+        + check_conflicts()
+        + check_env_files(project)
+    )

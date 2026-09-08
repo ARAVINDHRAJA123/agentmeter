@@ -23,7 +23,7 @@ import json
 import os
 from typing import Iterator, List, Optional, Tuple
 
-from ..model import ToolStatus, UsageRecord
+from ..model import LimitEvent, ToolStatus, UsageRecord
 
 TOOL = "claude-code"
 
@@ -100,6 +100,94 @@ def _tokens(usage: dict) -> Tuple[int, int, int, int]:
         totals[2] += int(it.get("cache_read_input_tokens") or 0)
         totals[3] += int(it.get("cache_creation_input_tokens") or 0)
     return (totals[0], totals[1], totals[2], totals[3])
+
+
+def _classify_error(entry: dict):
+    """(kind, status, detail) for a record that represents a failed request."""
+    status = entry.get("apiErrorStatus")
+    error = entry.get("error")
+
+    if isinstance(error, str):
+        name = error.lower()
+        if "rate" in name or status == 429:
+            return "rate_limit", status, error
+        if "overload" in name or status == 529:
+            return "overloaded", status, error
+        return "other", status, error
+
+    if isinstance(error, dict):
+        connection = error.get("connection")
+        detail = error.get("formatted") or error.get("message") or "error"
+        if connection:
+            return "connection", status, str(detail)
+        return "other", status, str(detail)
+
+    if status == 429:
+        return "rate_limit", status, "429"
+    if status == 529:
+        return "overloaded", status, "529"
+    if status:
+        return "other", status, str(status)
+    return None, None, ""
+
+
+def collect_events(errors: Optional[List[str]] = None) -> List[LimitEvent]:
+    """Recorded refusals and connection failures, newest last."""
+    events: List[LimitEvent] = []
+    seen = set()
+
+    for path in _transcripts():
+        try:
+            handle = open(path, "r", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            if errors is not None:
+                errors.append("{}: {}".format(path, exc))
+            continue
+
+        with handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                if not (
+                    entry.get("isApiErrorMessage")
+                    or entry.get("apiErrorStatus")
+                    or entry.get("error")
+                ):
+                    continue
+
+                kind, status, detail = _classify_error(entry)
+                if kind is None:
+                    continue
+                ts = _parse_ts(entry.get("timestamp"))
+                if ts is None:
+                    continue
+
+                key = entry.get("uuid") or "{}:{}:{}".format(ts.isoformat(), kind, detail)
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                events.append(
+                    LimitEvent(
+                        tool=TOOL,
+                        ts=ts,
+                        kind=kind,
+                        status=status,
+                        session_id=entry.get("sessionId") or "",
+                        project=entry.get("cwd"),
+                        detail=detail[:200],
+                    )
+                )
+
+    events.sort(key=lambda e: e.ts)
+    return events
 
 
 def collect(errors: Optional[List[str]] = None) -> List[UsageRecord]:

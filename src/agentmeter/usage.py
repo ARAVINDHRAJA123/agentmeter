@@ -53,6 +53,10 @@ def _key_for(record, dimension: str) -> str:
         return record.ts.astimezone().strftime("%Y-%m-%d")
     if dimension == "month":
         return record.ts.astimezone().strftime("%Y-%m")
+    if dimension == "session":
+        return "{}/{}".format(record.tool, record.session_id[:12])
+    if dimension == "hour":
+        return record.ts.astimezone().strftime("%Y-%m-%d %H:00")
     raise ValueError("unknown dimension: {}".format(dimension))
 
 
