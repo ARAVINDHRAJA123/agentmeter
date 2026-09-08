@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentmeter"
+version = "0.1.0"
+description = "See what your AI coding tools actually cost, and catch what they get wrong."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["claude-code", "codex", "cursor", "llm", "tokens", "cost", "cli"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.scripts]
+agentmeter = "agentmeter.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentmeter"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
