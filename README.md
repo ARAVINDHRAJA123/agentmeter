@@ -12,7 +12,8 @@ nothing anywhere. Zero dependencies.
 ## Install
 
 ```bash
-cd /Users/aravindh/agentmeter
+git clone https://github.com/ARAVINDHRAJA123/agentmeter.git
+cd agentmeter
 bash install.sh
 ```
 
@@ -293,7 +294,7 @@ Caching saved $12,766.13
 
 Stray API keys
   HIGH  GEMINI_API_KEY is exported from a shell startup file
-        /Users/aravindh/.zshrc:4
+        ~/.zshrc:4
 ```
 
 Run this weekly. It's the whole tool in one screen.

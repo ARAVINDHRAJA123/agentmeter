@@ -2,7 +2,16 @@
 
 import os
 
+import pytest
+
 from agentmeter import keyguard, lint, memsync, render
+
+
+@pytest.fixture(autouse=True)
+def _clean_keyguard_env(monkeypatch):
+    """Ensure ambient developer API keys in the shell don't pollute unit tests."""
+    for name in keyguard.WATCHED:
+        monkeypatch.delenv(name, raising=False)
 
 
 # ------------------------------------------------------------------ keyguard

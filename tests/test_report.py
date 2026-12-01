@@ -131,10 +131,13 @@ def test_no_refusals_section_without_events():
 
 
 def test_burn_ribbon_marks_blocks_containing_a_refusal():
-    now = _dt.datetime.now(_dt.timezone.utc)
-    records = [_record(ts=now - _dt.timedelta(minutes=30))]
+    rec_ts = (_dt.datetime.now().astimezone() - _dt.timedelta(days=1)).replace(
+        hour=12, minute=0, second=0, microsecond=0
+    )
+    limit_ts = rec_ts + _dt.timedelta(minutes=30)
+    records = [_record(ts=rec_ts)]
     events = [
-        LimitEvent(tool="claude-code", ts=now, kind="rate_limit", status=429, session_id="s1")
+        LimitEvent(tool="claude-code", ts=limit_ts, kind="rate_limit", status=429, session_id="s1")
     ]
     html = report.build(_scan(records, events))
     assert 'class="hit"' in html
