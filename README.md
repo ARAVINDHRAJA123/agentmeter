@@ -259,6 +259,24 @@ don't exist yet.
 
 ---
 
+### Multi-IDE agent & rule context audit
+
+```bash
+agentmeter context                     # current repo
+agentmeter context /path/to/repo --json
+```
+
+Audits agent, rule, skill, and hook files across **VS Code Copilot, Claude Code,
+Cursor, OpenAI Codex, and Windsurf** for silent-skip traps and context bloat:
+
+- Plain `.md` files in `.cursor/rules/` (Cursor ignores them; requires `.mdc`)
+- Windsurf rules exceeding the hard 12,000-character truncation limit
+- Oversized `AGENTS.md` (> 8 KB Codex byte-budget risk) or heavy always-loaded context (> 24 KB)
+- Invalid `.claude/agents/*.md` or `.github/agents/*.agent.md` frontmatter and `SKILL.md` mismatches
+- Dead local file references in root instruction files and malformed hook JSON configs
+
+---
+
 ## Step 7 — the visual version
 
 The tool is a command-line program, but it can write a report you open in a

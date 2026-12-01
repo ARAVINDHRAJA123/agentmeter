@@ -13,6 +13,7 @@ from . import (
     __version__,
     adapters,
     analyse,
+    contextlint,
     keyguard,
     lint,
     memsync,
@@ -730,6 +731,17 @@ def cmd_memsync(args) -> int:
     return EXIT_FINDINGS if items else EXIT_OK
 
 
+def cmd_context(args) -> int:
+    style = Style()
+    items = contextlint.run(args.path)
+    if args.json:
+        print(json.dumps([vars(f) for f in items], indent=2))
+    else:
+        print(render.heading("Multi-IDE context check", style))
+        print(render.findings(items, style, indent="  "))
+    return EXIT_FINDINGS if any(f.severity == "high" for f in items) else EXIT_OK
+
+
 def cmd_doctor(args) -> int:
     style = Style()
     project = os.path.abspath(args.path)
@@ -809,6 +821,11 @@ def cmd_doctor(args) -> int:
     all_findings.extend(mem_findings)
     print(render.findings(mem_findings, style, indent="  "))
 
+    print(render.heading("Multi-IDE context check", style))
+    ctx_findings = contextlint.run(project)
+    all_findings.extend(ctx_findings)
+    print(render.findings(ctx_findings, style, indent="  "))
+
     print(render.heading("Dependency check", style))
     try:
         lint_findings = lint.run(project, only_changed=args.changed)
@@ -865,6 +882,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  agentmeter keyguard           API keys that bypass your plan\n"
             "  agentmeter lint --changed     imports that do not resolve\n"
             "  agentmeter memsync            drifted CLAUDE.md / AGENTS.md\n"
+            "  agentmeter context            audit Copilot/Claude/Cursor/Codex/Windsurf configs\n"
             "\n"
             "exit codes: 0 clean, 1 high-severity finding, 2 usage error.\n"
             "every command accepts --json.\n"
@@ -962,6 +980,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--create", action="store_true", help="also create instruction files that are absent"
     )
     p.set_defaults(func=cmd_memsync)
+
+    p = sub.add_parser(
+        "context",
+        help="audit multi-IDE agent configs (Copilot, Claude, Cursor, Codex, Windsurf)",
+    )
+    p.add_argument("path", nargs="?", default=".")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_context)
 
     p = sub.add_parser("doctor", help="run every check at once")
     p.add_argument("path", nargs="?", default=".")
