@@ -8,3 +8,5 @@ build/
 .pytest_cache/
 .preview/
 .DS_Store
+.claude/*
+!.claude/skills/

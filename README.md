@@ -271,7 +271,8 @@ Cursor, OpenAI Codex, and Windsurf** for silent-skip traps and context bloat:
 
 - Plain `.md` files in `.cursor/rules/` (Cursor ignores them; requires `.mdc`)
 - Windsurf rules exceeding the hard 12,000-character truncation limit
-- Oversized `AGENTS.md` (> 8 KB Codex byte-budget risk) or heavy always-loaded context (> 24 KB)
+- `AGENTS.md` over Codex's 32 KiB `project_doc_max_bytes` budget (Codex truncates the rest) or heavy always-loaded context (> 24 KB)
+- Skills only in `.github/skills/` (Claude Code reads `.claude/skills/`, Codex reads `.agents/skills/`) and mirrored skill copies that have drifted apart
 - Invalid `.claude/agents/*.md` or `.github/agents/*.agent.md` frontmatter and `SKILL.md` mismatches
 - Dead local file references in root instruction files and malformed hook JSON configs
 

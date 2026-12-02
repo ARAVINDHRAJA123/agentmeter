@@ -4,11 +4,13 @@ Audits repository AI configuration files across VS Code GitHub Copilot,
 Claude Code, Cursor, OpenAI Codex, and Windsurf for high-signal defects that
 silently break or bloat agent sessions:
 
-- Oversized instruction files (Codex AGENTS.md > 8 KB, Windsurf rules > 12,000
-  chars, or heavy always-loaded context > 24 KB).
+- Oversized instruction files (AGENTS.md over Codex's 32 KiB `project_doc_max_bytes`
+  budget, Windsurf rules > 12,000 chars, or heavy always-loaded context > 24 KB).
 - Silent-skip traps: plain `.md` files in `.cursor/rules/` (Cursor requires
   `.mdc`), invalid `.claude/agents/*.md` frontmatter, unsupported `tags:` in
-  `.github/agents/*.agent.md`, or malformed `SKILL.md` folders.
+  `.github/agents/*.agent.md`, malformed `SKILL.md` folders, skills that only
+  Copilot can see (`.github/skills/` but not `.claude/skills/` or `.agents/skills/`),
+  and mirrored skill copies that have drifted apart.
 - Dead local file references in root instruction files (`AGENTS.md`,
   `CLAUDE.md`, `.github/copilot-instructions.md`).
 - Malformed hook JSON configs (`.github/hooks/*.json`, `.claude/settings.json`,
@@ -25,7 +27,9 @@ from typing import Dict, List, Optional, Tuple
 
 from .model import Finding
 
-CODEX_AGENTS_MD_WARN_BYTES = 8192
+# Codex's default `project_doc_max_bytes` (codex-rs/config/defaults.toml): the byte budget
+# shared by every AGENTS.md from the repo root down to the working directory.
+CODEX_PROJECT_DOC_MAX_BYTES = 32768
 WINDSURF_RULE_CHAR_LIMIT = 12000
 ALWAYS_LOADED_WARN_BYTES = 24576
 
@@ -112,7 +116,45 @@ def _check_dead_refs(root: Path, relpath: str, text: str, findings: List[Finding
             )
 
 
+# Where each agent looks for project skills, for skills that only exist in `.github/skills/`.
+_SKILL_MIRRORS = ((".claude/skills", "Claude Code"), (".agents/skills", "Codex"))
+
+
+def _check_skill_mirrors(root: Path, skills: Dict[str, Dict[str, bytes]], findings: List[Finding]) -> None:
+    copilot = skills.get(".github/skills", {})
+    for name in sorted(copilot):
+        for mirror_dir, agent in _SKILL_MIRRORS:
+            if name not in skills.get(mirror_dir, {}):
+                findings.append(
+                    Finding(
+                        check="context",
+                        severity="low",
+                        title="{} won't load skill '{}'".format(agent, name),
+                        detail="the skill is only in .github/skills/, which {} does not read".format(agent),
+                        location=".github/skills/{}".format(name),
+                        fix="copy .github/skills/{0} to {1}/{0}".format(name, mirror_dir),
+                    )
+                )
+    all_names = sorted({n for by_name in skills.values() for n in by_name})
+    for name in all_names:
+        copies = {d: by_name[name] for d, by_name in skills.items() if name in by_name}
+        if len(copies) > 1 and len(set(copies.values())) > 1:
+            findings.append(
+                Finding(
+                    check="context",
+                    severity="medium",
+                    title="skill copies of '{}' differ".format(name),
+                    detail="SKILL.md differs between {}, so agents get different instructions".format(
+                        ", ".join(sorted(copies))
+                    ),
+                    location="{}/{}".format(sorted(copies)[0], name),
+                    fix="make every copy of {}/SKILL.md identical".format(name),
+                )
+            )
+
+
 def _check_skills(root: Path, findings: List[Finding]) -> None:
+    skills: Dict[str, Dict[str, bytes]] = {}
     for rel_dir in SKILL_DIRS:
         sroot = root / rel_dir
         if not sroot.is_dir():
@@ -132,6 +174,7 @@ def _check_skills(root: Path, findings: List[Finding]) -> None:
                     )
                 )
                 continue
+            skills.setdefault(rel_dir, {})[entry.name] = skill_md.read_bytes()
             fm, err = _parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
             rel_md = str(skill_md.relative_to(root))
             if err or fm is None:
@@ -170,6 +213,7 @@ def _check_skills(root: Path, findings: List[Finding]) -> None:
                         fix="add a concise trigger-oriented `description` field",
                     )
                 )
+    _check_skill_mirrors(root, skills, findings)
 
 
 def run(project: str) -> List[Finding]:
@@ -186,15 +230,17 @@ def run(project: str) -> List[Finding]:
         text = fpath.read_text(encoding="utf-8", errors="replace")
         size = len(text.encode("utf-8"))
         always_loaded_bytes += size
-        if rel == "AGENTS.md" and size > CODEX_AGENTS_MD_WARN_BYTES:
+        if rel == "AGENTS.md" and size > CODEX_PROJECT_DOC_MAX_BYTES:
             findings.append(
                 Finding(
                     check="context",
-                    severity="medium",
-                    title="AGENTS.md is large ({} bytes)".format(size),
-                    detail="oversized root AGENTS.md files risk truncating deeper nested AGENTS.md rules in Codex",
+                    severity="high",
+                    title="AGENTS.md exceeds Codex's {}-byte budget ({} bytes)".format(
+                        CODEX_PROJECT_DOC_MAX_BYTES, size
+                    ),
+                    detail="Codex truncates AGENTS.md text past `project_doc_max_bytes` and skips nested AGENTS.md files once the budget is spent",
                     location=rel,
-                    fix="keep root AGENTS.md concise (< 8 KB) and move procedures into SKILL.md playbooks",
+                    fix="trim AGENTS.md below 32 KiB and move procedures into SKILL.md playbooks",
                 )
             )
         _check_dead_refs(root, rel, text, findings)
